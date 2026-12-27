@@ -7,3 +7,6 @@ Thumbs.db
 *.log
 *.tmp
 node_modules/
+
+# WorkBuddy workspace metadata
+.workbuddy-ai/
