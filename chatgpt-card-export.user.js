@@ -2,7 +2,7 @@
 // @name         ChatGPT 智能卡片导出工具｜SVG
 // @namespace    https://tabbit.local/userscripts/chatgpt-card-svg-export
 // @version      4.0.0
-// @description  智能卡片导出工具：极简半透明工具栏，复制 SVG / PNG / 源码，下载 SVG
+// @description  智能卡片导出工具：极简半透明工具栏，复制 HTML / SVG / PNG / 源码，下载 SVG
 // @author       Tabbit
 // @icon          https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/icons/file-earmark-code-fill.svg?v=4.0.0
 // @match        https://chatgpt.com/*
@@ -15,11 +15,12 @@
 // ==/UserScript==
 
 async function run(args) {
-  // 在 ChatGPT 的「智能卡片」(div[data-d-component="card"]) 右上角追加两个图标按钮：
+  // 在 ChatGPT 的「智能卡片」(div[data-d-component="card"]) 右上角追加图标工具栏：
   // 把整张卡片（标题 + 内嵌 SVG + 分隔线 + 注释）合成为一张完整的 SVG，
-  // 可以「复制 SVG」到剪贴板，或者「下载 SVG」文件。
-  // v2.0 起：普通 Markdown 区块（标题 + 段落 + 表格，例如「两种方案对比」）同样支持，
-  // 在含表格的标题右上角也给出「内容复制 / SVG 矢量复制 / PNG 复制 / 源码复制 / 下载」图标。
+  // 可以复制为 HTML（粘贴到 PPT/Word 保留超链接与可编辑文字）、复制 SVG 矢量图 / PNG / 源码，
+  // 或者下载 SVG 文件。
+  // v2.0 起：普通 Markdown 区块（标题 + 段落 + 表格，例如「两种方案对比」）同样支持。
+  // v4.0 起：移除 HTML / PPTX 文件导出；PowerPoint 会剥离 SVG 内超链接，链接保留走「复制为 HTML」。
   // 该函数既是用户脚本的核心，也可以直接在页面里执行（可重复执行，会先清理旧实例）。
 
   var NS = '__tabbitCardSvgExport__';
@@ -1012,82 +1013,241 @@ async function run(args) {
   }
 
   async function copyHtml(html, text) {
-    if (!clipboardReady()) throw new Error('浏览器不支持写入富文本剪贴板');
-    await navigator.clipboard.write([new ClipboardItem({
-      'text/html': new Blob([html], { type: 'text/html' }),
-      'text/plain': new Blob([text], { type: 'text/plain' })
-    })]);
-    return 'text/html';
+    if (clipboardReady()) {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([html], { type: 'text/html' }),
+        'text/plain': new Blob([text || ''], { type: 'text/plain' })
+      })]);
+      return 'text/html';
+    }
+    if (typeof GM_setClipboard === 'function') {
+      GM_setClipboard(html, 'html');
+      return 'gm_setclipboard-html';
+    }
+    throw new Error('浏览器不支持写入富文本剪贴板');
   }
 
-  // 把一个小节还原成可粘贴的 HTML（表格保持 <table>）与纯文本
-  function buildSectionHtml(heading) {
-    var els = collectSectionElements(heading);
-    var set = new Set(els);
-    var box = document.createElement('div');
-    var lines = [];
-    for (var i = 0; i < els.length; i++) {
-      var el = els[i];
-      if (el !== heading && set.has(el.parentElement)) continue;   // 只取最外层块
-      if (el.tagName === 'TABLE') {
-        var rows = el.querySelectorAll('tr');
-        for (var r = 0; r < rows.length; r++) {
-          var cells = rows[r].children;
-          var tmp = [];
-          for (var c = 0; c < cells.length; c++) tmp.push((cells[c].textContent || '').replace(/\s+/g, ' ').trim());
-          lines.push(tmp.join('\t'));
-        }
-      } else {
-        var t = (el.textContent || '').replace(/\s+/g, ' ').trim();
-        if (t) lines.push(t);
-      }
-      var clone = el.cloneNode(true);
-      var bars = clone.querySelectorAll ? clone.querySelectorAll('[' + TOOLBAR + ']') : [];
-      for (var k = 0; k < bars.length; k++) bars[k].remove();
-      if (clone.removeAttribute) {
-        clone.removeAttribute(SECTION_MARK);
-        clone.removeAttribute(MARK);
-        if (clone.style && clone.style.position === 'relative') clone.style.position = '';
-        if (clone.getAttribute('style') === '') clone.removeAttribute('style');
-      }
-      if (clone.tagName === 'TABLE') {
-        clone.style.cssText += ';border-collapse:collapse;';
-        var cells2 = clone.querySelectorAll('th,td');
-        for (var q = 0; q < cells2.length; q++) {
-          cells2[q].style.cssText += ';border:1px solid #c9c9c9;padding:5px 9px;text-align:left;vertical-align:middle;';
-        }
-      }
-      box.appendChild(clone);
-    }
-    return { html: box.innerHTML, text: lines.join('\n') };
+  // ---------- 复制为 HTML（粘贴到 PPT / Word：链接保持可点击、文字与数值可编辑） ----------
+  // PowerPoint 在粘贴 SVG 或「转换为形状」时会移除 SVG 内的 <a> 超链接，所以链接要经 HTML 剪贴板保留：
+  // 把当前可见 DOM 序列化为带内联样式的自包含 HTML，输入框/下拉框冻结为当前显示值（不重算）。
+
+  function htmlColor(css) {
+    var c = normalizeCssColor(css);
+    if (!c) return '';
+    if (c.a <= 0.001) return 'transparent';
+    var hex = '#' + [c.r, c.g, c.b].map(function (v) { return Math.round(v).toString(16).padStart(2, '0'); }).join('');
+    return c.a < 0.999 ? 'rgba(' + c.r + ',' + c.g + ',' + c.b + ',' + round2(c.a) + ')' : hex;
   }
 
-  // 含表格的智能卡片 → 也可按 HTML 表格复制
-  function buildCardHtml(card) {
-    var clone = card.cloneNode(true);
-    var bars = clone.querySelectorAll('[' + TOOLBAR + ']');
-    for (var k = 0; k < bars.length; k++) bars[k].remove();
-    clone.removeAttribute(MARK);
-    var tables = clone.querySelectorAll('table');
-    for (var t = 0; t < tables.length; t++) {
-      tables[t].style.cssText += ';border-collapse:collapse;';
-      var cells = tables[t].querySelectorAll('th,td');
-      for (var q = 0; q < cells.length; q++) {
-        cells[q].style.cssText += ';border:1px solid #c9c9c9;padding:5px 9px;text-align:left;vertical-align:middle;';
+  function pxNumber(v) { var n = parseFloat(v); return isFinite(n) ? n : 0; }
+
+  function kebab(name) { return name.replace(/[A-Z]/g, function (m) { return '-' + m.toLowerCase(); }); }
+
+  function htmlInlineStyle(cs) {
+    var out = [];
+    function add(k, v) { if (v !== '' && v != null) out.push(k + ':' + v); }
+    add('color', htmlColor(cs.color));
+    var bg = htmlColor(cs.backgroundColor); if (bg && bg !== 'transparent') add('background-color', bg);
+    add('font-family', cs.fontFamily);
+    add('font-size', cs.fontSize);
+    if (cs.fontWeight && cs.fontWeight !== '400' && cs.fontWeight !== 'normal') add('font-weight', cs.fontWeight);
+    if (cs.fontStyle && cs.fontStyle !== 'normal') add('font-style', cs.fontStyle);
+    if (cs.lineHeight && cs.lineHeight !== 'normal') add('line-height', cs.lineHeight);
+    if (cs.letterSpacing && cs.letterSpacing !== 'normal' && cs.letterSpacing !== '0px') add('letter-spacing', cs.letterSpacing);
+    if (cs.textAlign && /^(center|right|end|justify)$/.test(cs.textAlign)) add('text-align', cs.textAlign);
+    if (cs.textDecorationLine && cs.textDecorationLine !== 'none') add('text-decoration', cs.textDecorationLine);
+    if (cs.whiteSpace && /^pre/.test(cs.whiteSpace)) add('white-space', cs.whiteSpace);
+    if (cs.textTransform && cs.textTransform !== 'none') add('text-transform', cs.textTransform);
+    var sides = ['Top', 'Right', 'Bottom', 'Left'];
+    var uniform = sides.every(function (sd) {
+      return Math.abs(pxNumber(cs['border' + sd + 'Width']) - pxNumber(cs.borderTopWidth)) < 0.05 &&
+        cs['border' + sd + 'Style'] === cs.borderTopStyle && cs['border' + sd + 'Color'] === cs.borderTopColor;
+    });
+    if (uniform) {
+      var bw = pxNumber(cs.borderTopWidth);
+      if (bw > 0 && cs.borderTopStyle !== 'none' && cs.borderTopStyle !== 'hidden') {
+        add('border', round2(bw) + 'px ' + cs.borderTopStyle + ' ' + (htmlColor(cs.borderTopColor) || '#000000'));
       }
+    } else {
+      sides.forEach(function (sd) {
+        var w = pxNumber(cs['border' + sd + 'Width']), st = cs['border' + sd + 'Style'];
+        if (w > 0 && st !== 'none' && st !== 'hidden') add('border-' + sd.toLowerCase(), round2(w) + 'px ' + st + ' ' + (htmlColor(cs['border' + sd + 'Color']) || '#000000'));
+      });
     }
-    var lines = [];
-    var rows = card.querySelectorAll('tr');
-    for (var r = 0; r < rows.length; r++) {
-      var cs = rows[r].children, tmp = [];
-      for (var c = 0; c < cs.length; c++) tmp.push((cs[c].textContent || '').replace(/\s+/g, ' ').trim());
-      lines.push(tmp.join('\t'));
-    }
-    if (!lines.length) lines.push((card.textContent || '').replace(/\s+/g, ' ').trim());
-    return { html: clone.innerHTML, text: lines.join('\n') };
+    var radius = pxNumber(cs.borderTopLeftRadius);
+    if (radius > 0) add('border-radius', round2(radius) + 'px');
+    ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft'].forEach(function (k) {
+      var v = pxNumber(cs[k]); if (v > 0) add(kebab(k), round2(v) + 'px');
+    });
+    ['marginTop', 'marginRight', 'marginBottom', 'marginLeft'].forEach(function (k) {
+      var v = pxNumber(cs[k]); if (v !== 0) add(kebab(k), round2(v) + 'px');
+    });
+    return out.join(';');
   }
 
-  function saveFile(text, filename, mime) {
+  function htmlControlValue(el) {
+    var tag = el.localName.toLowerCase(), type = (el.getAttribute('type') || '').toLowerCase();
+    if (tag === 'select') { var o = el.options && el.options[el.selectedIndex]; return o ? o.text : ''; }
+    if (type === 'checkbox' || type === 'radio' || type === 'button' || type === 'submit' || type === 'hidden' || type === 'file') return null;
+    if (tag === 'textarea') return el.value != null ? String(el.value) : (el.textContent || '');
+    if (el.value != null && String(el.value) !== '') return String(el.value);
+    return el.getAttribute('value') || '';
+  }
+
+  function svgElementToDataUri(el, w, h) {
+    var clone = el.cloneNode(true);
+    clone.querySelectorAll('script,foreignObject').forEach(function (n) { n.remove(); });
+    [clone].concat(Array.from(clone.querySelectorAll('*'))).forEach(function (n) {
+      Array.from(n.attributes).forEach(function (a) { if (/^on/i.test(a.name)) n.removeAttribute(a.name); });
+      if (n.getAttribute('class')) n.removeAttribute('class');
+    });
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    if (!clone.getAttribute('width')) clone.setAttribute('width', round2(w));
+    if (!clone.getAttribute('height')) clone.setAttribute('height', round2(h));
+    var text = new XMLSerializer().serializeToString(clone);
+    var bytes = new TextEncoder().encode(text), bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return 'data:image/svg+xml;base64,' + btoa(bin);
+  }
+
+  function htmlIsInline(node) {
+    if (!node) return false;
+    if (node.nodeType === 3) return true;
+    if (node.nodeType !== 1) return false;
+    var d = getComputedStyle(node).display || '';
+    return !/^(block|flex|grid|list-item|table|flow-root)/.test(d);
+  }
+
+  async function serializeHtmlChild(node, ctx) {
+    if (node.nodeType === 3) {
+      var t = node.nodeValue || '';
+      if (!t) return '';
+      if (ctx.inPre) { ctx.lines.push(t); return escXml(t); }
+      if (!t.trim()) {
+        return (node.previousSibling && node.nextSibling && htmlIsInline(node.previousSibling) && htmlIsInline(node.nextSibling)) ? ' ' : '';
+      }
+      t = t.replace(/\s+/g, ' ');
+      ctx.lines.push(t);
+      return escXml(t);
+    }
+    if (node.nodeType === 1) return await serializeHtmlNode(node, ctx);
+    return '';
+  }
+
+  async function serializeHtmlNode(el, ctx) {
+    if (!el || el.nodeType !== 1) return '';
+    if (el.hasAttribute(TOOLBAR) || (el !== ctx.root && (el.hasAttribute(MARK) || el.hasAttribute(SECTION_MARK)))) return '';
+    var tag = el.localName.toLowerCase();
+    if (/^(script|style|noscript|template|meta|link|head|title)$/.test(tag)) return '';
+    var cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return '';
+    if (el.matches('.katex-mathml,.MathJax_Preview,.MJX_Assistive_MathML,mjx-assistive-mml,annotation,annotation-xml,[hidden],.sr-only,.visually-hidden')) return '';
+    if (tag === 'button' && !getLink(el) && el.getAttribute('role') !== 'link') return '';
+
+    // 表单控件冻结为当前显示值：输入框保留边框/底色外观，但输出的是可编辑文本。
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+      var val = htmlControlValue(el);
+      if (val === null) return '';
+      ctx.lines.push(val);
+      var cstyle = htmlInlineStyle(cs) + ';display:inline-block;min-width:24px';
+      return '<span style="' + escAttr(cstyle) + '">' + (escXml(val) || '&nbsp;') + '</span>';
+    }
+    if (tag === 'br') return '<br>';
+    if (tag === 'hr' || el.getAttribute('data-d-component') === 'divider') {
+      var dc = htmlColor(cs.backgroundColor);
+      if (!dc || dc === 'transparent') dc = htmlColor(cs.borderTopColor) || '#cbd5e1';
+      return '<div style="border-top:1px solid ' + dc + ';height:0;line-height:0;font-size:1px;margin:8px 0"></div>';
+    }
+
+    if (tag === 'img' || tag === 'canvas') {
+      var r = el.getBoundingClientRect();
+      var w = Math.round(r.width || el.naturalWidth || 0), h = Math.round(r.height || el.naturalHeight || 0);
+      var data = tag === 'canvas' ? canvasImage(el) : await imageAsDataUri(imageSource(el), el);
+      if (!data) return '';
+      if (/^data:image\/svg\+xml/i.test(data) && !/;base64,/i.test(data)) {
+        try {
+          data = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(decodeURIComponent(data.slice(data.indexOf(',') + 1)))));
+        } catch (e) {}
+      }
+      ctx.images++;
+      return '<img src="' + escAttr(data) + '"' + (w ? ' width="' + w + '"' : '') + (h ? ' height="' + h + '"' : '') + ' style="vertical-align:middle">';
+    }
+    if (tag === 'svg') {
+      var sr = el.getBoundingClientRect();
+      var sw = Math.round(sr.width), sh = Math.round(sr.height);
+      if (!(sw > 0 && sh > 0) || (sw <= 20 && sh <= 20)) return '';
+      ctx.images++;
+      return '<img src="' + escAttr(svgElementToDataUri(el, sw, sh)) + '" width="' + sw + '" height="' + sh + '" style="vertical-align:middle">';
+    }
+
+    if (tag === 'a' && !ctx.inAnchor) {
+      var href = getLink(el);
+      if (href) {
+        var inner = '', prevAnchor = ctx.inAnchor;
+        ctx.inAnchor = true;
+        for (var i = 0; i < el.childNodes.length; i++) inner += await serializeHtmlChild(el.childNodes[i], ctx);
+        ctx.inAnchor = prevAnchor;
+        if (!inner) return '';
+        ctx.links++;
+        return '<a href="' + escAttr(href) + '" target="_blank" rel="noopener noreferrer" style="' + escAttr(htmlInlineStyle(cs)) + '">' + inner + '</a>';
+      }
+    }
+
+    var wasPre = ctx.inPre;
+    if (tag === 'pre') ctx.inPre = true;
+    var html = '';
+    for (var j = 0; j < el.childNodes.length; j++) html += await serializeHtmlChild(el.childNodes[j], ctx);
+    ctx.inPre = wasPre;
+
+    var display = cs.display || '';
+    if (display === 'contents') return html;
+
+    // 表格/列表保留原标签，PowerPoint 粘贴后是原生表格与项目符号。
+    if (/^(table|thead|tbody|tfoot|tr|td|th)$/.test(tag)) {
+      var tstyle = htmlInlineStyle(cs);
+      if (tag === 'table') tstyle += ';border-collapse:collapse';
+      if ((tag === 'td' || tag === 'th') && pxNumber(cs.borderTopWidth) === 0) tstyle += ';border:1px solid #c9c9c9;padding:5px 9px';
+      if (tag === 'td' || tag === 'th') ctx.lines.push('\t');
+      if (tag === 'tr') ctx.lines.push('\n');
+      return '<' + tag + (tstyle ? ' style="' + escAttr(tstyle) + '"' : '') + '>' + html + '</' + tag + '>';
+    }
+    if (/^(ul|ol|li)$/.test(tag)) {
+      var lstyle = htmlInlineStyle(cs);
+      if (tag !== 'li' && pxNumber(cs.paddingLeft) === 0) lstyle += ';padding-left:22px';
+      return '<' + tag + (lstyle ? ' style="' + escAttr(lstyle) + '"' : '') + '>' + html + '</' + tag + '>';
+    }
+
+    var block = /^(block|flex|grid|list-item|flow-root)$/.test(display) || /^(div|p|h[1-6]|section|article|header|footer|main|aside|nav|figure|figcaption|blockquote)$/.test(tag);
+    var outTag = block ? 'div' : 'span';
+    var style = htmlInlineStyle(cs);
+    if (!html) {
+      var hasBox = /background-color|border|padding/.test(style);
+      if (!hasBox) return '';
+      return '<div' + (style ? ' style="' + escAttr(style) + '"' : '') + '></div>';
+    }
+    var res = '<' + outTag + (style ? ' style="' + escAttr(style) + '"' : '') + '>' + html + '</' + outTag + '>';
+    if (block) ctx.lines.push('\n');
+    return res;
+  }
+
+  function sectionRootElements(heading) {
+    var els = collectSectionElements(heading), allowed = new Set(els);
+    return els.filter(function (e) { return !allowed.has(e.parentElement); });
+  }
+
+  async function buildCopyHtml(roots) {
+    var ctx = { lines: [], inAnchor: false, inPre: false, images: 0, links: 0, root: roots[0] };
+    var html = '';
+    for (var i = 0; i < roots.length; i++) html += await serializeHtmlNode(roots[i], ctx);
+    if (!html) throw new Error('没有可复制的内容');
+    var text = ctx.lines.join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    var r = roots[0] && roots[0].getBoundingClientRect ? roots[0].getBoundingClientRect() : null;
+    var width = r && r.width > 0 ? Math.ceil(r.width) : 640;
+    var doc = '<div style="font-family:\'Segoe UI\',\'Microsoft YaHei\',\'PingFang SC\',sans-serif;font-size:14px;line-height:1.5;color:#0f172a;background-color:#ffffff;width:' + width + 'px;padding:12px;box-sizing:border-box">' + html + '</div>';
+    return { html: doc, text: text || (roots[0].textContent || '').trim(), links: ctx.links, images: ctx.images };
+  }
+
+    function saveFile(text, filename, mime) {
     var blob = text instanceof Blob ? text : new Blob([text], { type: mime||'image/svg+xml;charset=utf-8' });
     var url = URL.createObjectURL(blob);
     var a = document.createElement('a');
@@ -1103,8 +1263,7 @@ async function run(args) {
 
   // ---------- 卡片右上角的导出图标按钮 ----------
 
-  // 四种复制操作使用不同的语义图标：内容/表格、SVG 矢量、PNG 图片、SVG 源码。
-  var ICON_COPY = '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6.2" y="5.8" width="10" height="11" rx="1.8"/><path d="M13.2 5.8V4.5A1.8 1.8 0 0 0 11.4 2.7H4.8A1.8 1.8 0 0 0 3 4.5v8A1.8 1.8 0 0 0 4.8 14.3h1.4"/><path d="M8.8 9.2h4.8M8.8 12h4.8"/></svg>';
+  // 复制/下载操作使用不同的语义图标：HTML、SVG 矢量、PNG 图片、SVG 源码、下载。
   var ICON_COPY_SVG = '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.2 5.2H4.8A1.8 1.8 0 0 0 3 7v8.2A1.8 1.8 0 0 0 4.8 17h8.4a1.8 1.8 0 0 0 1.8-1.8v-2.4"/><path d="M8.2 11.8 16.8 3.2M11.4 3.2h5.4v5.4"/><path d="m6.4 9.2 1.8 1.8-1.8 1.8"/></svg>';
   var ICON_COPY_PNG = '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.8" y="3.8" width="14.4" height="12.4" rx="2"/><circle cx="7.1" cy="7.6" r="1.35"/><path d="m4.2 14 3.5-3.5 2.4 2.2 2.1-2 3.6 3.3"/></svg>';
   var ICON_COPY_SOURCE = '<svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7.2 5.2-4 4.8 4 4.8M12.8 5.2l4 4.8-4 4.8M11.2 3.8 8.8 16.2"/></svg>';
@@ -1130,8 +1289,10 @@ async function run(args) {
     bar.style.cssText='position:absolute;top:5px;right:5px;display:flex;flex-wrap:nowrap;justify-content:flex-end;align-items:center;gap:1px;z-index:20;pointer-events:none;line-height:1;font-family:inherit;width:max-content;max-width:calc(100% - 10px);padding:2px;background:rgba(255,255,255,.38);-webkit-backdrop-filter:blur(7px);backdrop-filter:blur(7px);border:1px solid rgba(148,163,184,.22);border-radius:9px;box-shadow:0 1px 4px rgba(15,23,42,.045);opacity:.58;transition:opacity .16s ease,background .16s ease;';
     bar.addEventListener('mouseenter',function(){bar.style.opacity='1';bar.style.background='rgba(255,255,255,.82)';});
     bar.addEventListener('mouseleave',function(){bar.style.opacity='.58';bar.style.background='rgba(255,255,255,.38)';});
+    bar.appendChild(makeButton('copy-html', '复制整卡为 HTML（粘贴到 PPT/Word：链接可点击、文字可编辑）', ICON_HTML));
+    bar.lastChild.title = '复制整卡为 HTML（粘贴到 PPT/Word：链接保持可点击、文字与数值可编辑；PowerPoint 会移除 SVG 内超链接）';
     bar.appendChild(makeButton('copy-svg', '复制整卡 SVG 矢量图', ICON_COPY_SVG));
-    bar.lastChild.title = '复制整卡 SVG 矢量图（优先用于 PPT 取消组合）';
+    bar.lastChild.title = '复制整卡 SVG 矢量图（浏览器/设计工具；PowerPoint 不保留 SVG 超链接，需链接请用「复制为 HTML」）';
     bar.appendChild(makeButton('copy-png', '复制整卡 PNG 图片', ICON_COPY_PNG));
     bar.lastChild.title = '复制整卡 PNG 图片（备用，不可取消组合）';
     bar.appendChild(makeButton('copy-source', '复制整卡 SVG 源码', ICON_COPY_SOURCE));
@@ -1175,11 +1336,10 @@ async function run(args) {
     bar.style.cssText = 'position:relative;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:1px;z-index:2;pointer-events:none;line-height:1;font-family:inherit;width:max-content;max-width:100%;padding:1px 2px;margin:1px 0 3px auto;background:rgba(255,255,255,.34);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);border:1px solid rgba(148,163,184,.18);border-radius:8px;box-shadow:0 1px 3px rgba(15,23,42,.035);opacity:.62;transition:opacity .16s ease;';
     bar.addEventListener('mouseenter',function(){bar.style.opacity='1';});
     bar.addEventListener('mouseleave',function(){bar.style.opacity='.62';});
-    var copyLabel = prof.table ? '复制该节（表格/文字）' : '复制该节 SVG';
-    var copyTitle = prof.table ? '复制该节（表格/文字，可直接粘贴到 PPT、Word、Excel）' : '复制该节 SVG 矢量图';
-    if (prof.table) { bar.appendChild(makeButton('copy', copyLabel, ICON_COPY)); bar.lastChild.title = copyTitle; }
+    bar.appendChild(makeButton('copy-html', '复制该节为 HTML（粘贴到 PPT/Word：链接可点击、文字可编辑）', ICON_HTML));
+    bar.lastChild.title = '复制该节为 HTML（表格保留为表格；链接可点击、文字可编辑）';
     bar.appendChild(makeButton('copy-svg', '复制该节 SVG 矢量图', ICON_COPY_SVG));
-    bar.lastChild.title = '复制该节 SVG 矢量图（优先用于 PPT 取消组合）';
+    bar.lastChild.title = '复制该节 SVG 矢量图（浏览器/设计工具；PowerPoint 不保留 SVG 超链接，需链接请用「复制为 HTML」）';
     bar.appendChild(makeButton('copy-png', '复制该节 PNG 图片', ICON_COPY_PNG));
     bar.lastChild.title = '复制该节 PNG 图片（备用，不可取消组合）';
     bar.appendChild(makeButton('copy-source', '复制该节 SVG 源码', ICON_COPY_SOURCE));
@@ -1218,6 +1378,8 @@ async function run(args) {
     bar.style.cssText = 'position:relative;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:1px;z-index:6;pointer-events:none;line-height:1;font-family:inherit;width:100%;box-sizing:border-box;padding:1px 0;margin:0 0 2px 0;opacity:.62;transition:opacity .16s ease;'
     bar.addEventListener('mouseenter',function(){bar.style.opacity='1';});
     bar.addEventListener('mouseleave',function(){bar.style.opacity='.62';});;
+    bar.appendChild(makeButton('copy-html', '复制整组为 HTML（粘贴到 PPT/Word：链接可点击、文字可编辑）', ICON_HTML));
+    bar.lastChild.title = '复制整组为 HTML（粘贴到 PPT/Word：链接保持可点击、文字可编辑）';
     bar.appendChild(makeButton('copy-svg', '复制整组 SVG 矢量图', ICON_COPY_SVG));
     bar.lastChild.title = '将左侧图片与右侧全部文字、链接合成为一个完整 SVG 并复制';
     bar.appendChild(makeButton('copy-source', '复制整组 SVG 源码', ICON_COPY_SOURCE));
@@ -1279,6 +1441,14 @@ async function run(args) {
     var kind = card ? 'card' : 'section';
     state.clicks++;
     try {
+      if (act === 'copy-html') {
+        var htmlRoots = card ? [card] : sectionRootElements(heading);
+        var htmlPack = await buildCopyHtml(htmlRoots);
+        var htmlMethod = await copyHtml(htmlPack.html, htmlPack.text);
+        state.last = { act: act, kind: kind, mode: 'html', ok: true, method: htmlMethod, chars: htmlPack.html.length, links: htmlPack.links, images: htmlPack.images, at: Date.now() };
+        flashButton(btn, ICON_DONE, '已复制为 HTML（粘贴到 PPT/Word：链接可点击、文字可编辑）');
+        return;
+      }
       var built = await (card ? buildCardSvg(card) : buildSectionSvg(heading));
       if (!built.svg) throw new Error('没有可导出的内容');
       if (built.warnings && built.warnings.length) console.warn('[整卡导出]', built.warnings);
@@ -1286,7 +1456,9 @@ async function run(args) {
       if (act === 'copy-svg') {
         var vectorMethod = await copySvgVector(built.svg);
         state.last = { act: act, kind: kind, mode: 'vector-svg', ok: true, method: vectorMethod, chars: built.svg.length, filename: built.filename, at: Date.now() };
-        flashButton(btn, ICON_DONE, '已复制整卡 SVG 矢量数据；请到 PPT 粘贴并测试「转换为形状」'+warningSuffix);showExportStatus(built,'SVG 已写入剪贴板');
+        var linkNote = built.links && built.links.length ? '；含 ' + built.links.length + ' 个链接，PPT 需可点击请用「复制为 HTML」' : '';
+        flashButton(btn, ICON_DONE, '已复制 SVG 矢量图' + linkNote + warningSuffix);
+        showExportStatus(built, 'SVG 已写入剪贴板' + (built.links && built.links.length ? '\nPowerPoint 会移除 SVG 内的超链接；需要可点击链接请改用「复制为 HTML」后粘贴。' : ''));
       } else if (act === 'copy-source') {
         var sourceMethod = await copyText(built.svg);
         state.last = { act: act, kind: kind, mode: 'svg-source', ok: true, method: sourceMethod, chars: built.svg.length, filename: built.filename, at: Date.now() };
@@ -1295,29 +1467,6 @@ async function run(args) {
         var pngMethod = await copyImage(built.svg, built.width, built.height);
         state.last = { act: act, kind: kind, mode: 'png', ok: true, method: pngMethod, chars: built.svg.length, filename: built.filename, at: Date.now() };
         flashButton(btn, ICON_DONE, '已复制 PNG（仅图片，不可取消组合）');
-      } else if (act === 'copy') {
-        var how, msg, mode, imgErr;
-        if (ev.altKey) {                      // 按住 Alt 点复制 = 复制 SVG 源码
-          how = await copyText(built.svg);
-          mode = 'svg-source';
-          msg = '已复制 SVG 源码（' + built.svg.length + ' 字符）';
-        } else if (heading && built.tableCount) {
-          var pack = buildSectionHtml(heading);
-          how = await copyHtml(pack.html, pack.text);
-          mode = 'html';
-          msg = '已复制为表格/文字，可直接粘贴到 PPT、Word、Excel';
-        } else if (card && card.querySelector('table')) {
-          var pack2 = buildCardHtml(card);
-          how = await copyHtml(pack2.html, pack2.text);
-          mode = 'html';
-          msg = '已复制为表格/文字，可直接粘贴到 PPT、Word、Excel';
-        } else {
-          how = await copyImage(built.svg, built.width, built.height);
-          mode = 'image';
-          msg = '已复制 PNG 图片（' + built.width + '×' + built.height + '）';
-        }
-        state.last = { act: act, kind: kind, mode: mode, ok: true, method: how, chars: built.svg.length, filename: built.filename, imageError: imgErr || null, at: Date.now() };
-        flashButton(btn, ICON_DONE, msg);
       } else {
         saveFile(built.svg, built.filename);
         state.last = { act: 'download', kind: kind, ok: true, filename: built.filename, chars: built.svg.length, at: Date.now() };
