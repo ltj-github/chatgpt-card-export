@@ -50,6 +50,12 @@ HTML 粘贴后的版式由 PowerPoint 的 HTML 导入器按流式排版决定：
 
 计算口径：总体积 = 孔数 × 每孔体积 × 1.1（10% 移液损耗）；PLL 原液 = 总体积 ÷ 50（5 mg/mL → 0.1 mg/mL）；无菌稀释液 = 总体积 − PLL 原液。
 
+### 本地（离线）用法
+
+- **浏览器离线计算**：直接双击本地的 `pll-calculator.html`，`file://` 下功能与在线版一致
+- **PPT 内离线可算**：`pll-calculator.xlsx`（C2 填孔数、F2 选每孔体积，B5/E5 为公式实时重算）；PPT 里「插入 → 对象 → 由文件创建」选中它。双击对象可在 Excel 中改数字并自动重算，关闭后 PPT 显示更新后的结果；放映视图下不能直接输入
+- **Web Viewer 不支持本地路径**：只接受 `http(s)://` 网址，`file://` 会被拒绝；用 `localhost` 需自行常驻本地服务器，不算纯离线
+
 ## 版本说明
 
 - **4.0.0**
@@ -62,7 +68,8 @@ HTML 粘贴后的版式由 PowerPoint 的 HTML 导入器按流式排版决定：
 
 ```
 chatgpt-card-export.user.js   # 唯一的用户脚本源码（无构建步骤）
-pll-calculator.html           # PLL 包被液计算器独立页面（配合 Web Viewer / GitHub Pages）
+pll-calculator.html           # PLL 包被液计算器独立页面（配合 Web Viewer / GitHub Pages / 本地浏览器）
+pll-calculator.xlsx           # PLL 包被液计算器 Excel 版（公式实时重算，可嵌入 PPT 离线使用）
 README.md
 ```
 
