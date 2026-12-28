@@ -39,6 +39,17 @@
 
 HTML 粘贴后的版式由 PowerPoint 的 HTML 导入器按流式排版决定：保留字体、颜色、边框、圆角、表格与链接，但不会保留两列网格等复杂布局。
 
+## 在 PowerPoint 里嵌入可计算页面（Web Viewer）
+
+静态导出（SVG/PNG/HTML 剪贴板）只能冻结当前数值，不能重算。如果需要在放映时现场改数字自动计算，可用独立 HTML 页面 + PowerPoint 的 Web Viewer 加载项：
+
+- 示例页面：[`pll-calculator.html`](./pll-calculator.html)（PLL 包被液计算器，纯静态、无外部依赖）
+- 在线地址（GitHub Pages）：<https://ltj-github.github.io/chatgpt-card-export/pll-calculator.html>
+- 使用步骤：PowerPoint → 插入 → 获取加载项 → 搜索并添加 **Web Viewer** → 粘贴上面的地址 → 调整位置和大小；放映时即可输入孔数/选择每孔体积并实时重算
+- 限制：需要 Microsoft 365 订阅与联网；不是原生对象，不能设置动画，打印/导出 PDF 不包含加载项内容
+
+计算口径：总体积 = 孔数 × 每孔体积 × 1.1（10% 移液损耗）；PLL 原液 = 总体积 ÷ 50（5 mg/mL → 0.1 mg/mL）；无菌稀释液 = 总体积 − PLL 原液。
+
 ## 版本说明
 
 - **4.0.0**
@@ -51,6 +62,7 @@ HTML 粘贴后的版式由 PowerPoint 的 HTML 导入器按流式排版决定：
 
 ```
 chatgpt-card-export.user.js   # 唯一的用户脚本源码（无构建步骤）
+pll-calculator.html           # PLL 包被液计算器独立页面（配合 Web Viewer / GitHub Pages）
 README.md
 ```
 
